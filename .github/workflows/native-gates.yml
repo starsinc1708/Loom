@@ -1,0 +1,64 @@
+name: One-time native LoomUI gates
+on:
+  push:
+    branches: ['qa/native-1283-e1abef3d-4b7fe554']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'starsinc1708/Loom' && github.event_name == 'push' && github.ref == 'refs/heads/qa/native-1283-e1abef3d-4b7fe554'
+    name: Native macOS / ${{ matrix.scope }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - scope: media
+            sha: e07aad4dcad4708dee90c9681fedec19951084e3
+            tree: f267dea3149f18b94b9b12f6e4e2de14ca70158a
+          - scope: theme
+            sha: 33f9da0aa24248da943d014e0f8db3472d52d17d
+            tree: c998d9850941221d0db665aa2753560d19f13d3f
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 2
+          path: candidate
+          persist-credentials: false
+      - name: Verify native toolchain, candidate and parent
+        shell: bash
+        env:
+          SHA: ${{ matrix.sha }}
+          TREE: ${{ matrix.tree }}
+        run: |
+          set -euo pipefail
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild"
+          xcodebuild -version | tee "$RUNNER_TEMP/toolchain.txt"
+          grep -Fxq 'Xcode 26.2' "$RUNNER_TEMP/toolchain.txt"
+          grep -Fxq 'Build version 17C52' "$RUNNER_TEMP/toolchain.txt"
+          xcrun --find swift
+          xcrun swift --version
+          test "$(xcrun --sdk macosx --show-sdk-version)" = '26.2'
+          test "$(git -C candidate rev-parse HEAD)" = "$SHA"
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = "$TREE"
+          test "$(git -C candidate rev-parse HEAD^)" = 4b64cb585eab73d61596cb03e6b97a18821df3f9
+      - name: Execute stock macOS tests and check each expected method
+        id: candidate
+        run: python3 harness/native_gate.py candidate ${{ matrix.scope }} candidate
+      - name: Diagnose failure on unchanged common base, never turn a candidate green
+        if: failure() && steps.candidate.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C candidate worktree add --detach ../control 4b64cb585eab73d61596cb03e6b97a18821df3f9
+          python3 harness/native_gate.py control ${{ matrix.scope }} baseline
