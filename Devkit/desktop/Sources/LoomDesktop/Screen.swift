@@ -455,9 +455,11 @@ final class Screen: LoomRuntimeDelegate {
         return true
     }
 
-    private func yields(_ e: Element, at p: CGPoint) -> Bool {
+    private func yields(_ e: Element, at p: CGPoint, scrollOnly: Bool = false) -> Bool {
         guard e.style.yieldsToControls else { return false }
-        let found = hit(p) { $0 === e || $0.kind.isScroll || $0.kind == .list || $0.kind == .hlist || Field.takes($0) || Self.interactive($0) }
+        let found = hit(p) {
+            $0 === e || $0.kind.isScroll || $0.kind == .list || $0.kind == .hlist || (!scrollOnly && (Field.takes($0) || Self.interactive($0)))
+        }
         return found.map { !painter.below(e, $0.element) } ?? false
     }
 
@@ -848,8 +850,10 @@ final class Screen: LoomRuntimeDelegate {
         tooltips.dismiss()
         if painter.menu != nil { return }
         if let child = child(p) { return child.scroll(child.local(p), dx: dx, dy: dy, precise: precise) }
-        if let (e, local) = hit(runtime.root, p, { e, _ in e.style.onScroll != nil && !e.style.disabled }), let action = e.style.onScroll {
+        if let (e, local) = hit(runtime.root, p, { e, _ in e.style.onScroll != nil && !e.style.disabled }),
+           !yields(e, at: p, scrollOnly: true), let action = e.style.onScroll {
             runtime.perform(action: action, on: e, arguments: [.double(dx), .double(dy), .string("changed"), .bool(false), .double(Double(local.x)), .double(Double(local.y)), .double(clock.now), .bool(precise), Self.modifiers(0), .bool(false), .string("")])
+            return hover(p)
         }
         var targets: [ScrollTarget] = []
         var elements: [String: Element] = [:]
