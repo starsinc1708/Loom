@@ -1,0 +1,41 @@
+name: Native SearchField baseline
+on:
+  push:
+    branches: [qa/native-search-baseline-cddad1c0]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'starsinc1708/Loom' && github.ref == 'refs/heads/qa/native-search-baseline-cddad1c0'
+    name: 33 search and 3 native snapshot tests
+    runs-on: xcode-27
+    timeout-minutes: 100
+    env:
+      BASE: cddad1c03d5f09bd45ff8dd3cac6023a84e2b620
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: cddad1c03d5f09bd45ff8dd3cac6023a84e2b620
+          path: source
+          persist-credentials: false
+      - name: Require actual macOS 27 and Xcode 27 on Apple Silicon
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers; xcodebuild -version; xcrun swift --version
+          test "$(uname -m)" = arm64
+          [[ "$(sw_vers -productVersion)" == 27.* ]]
+          xcodebuild -version | grep -Eq '^Xcode 27([.]|$)'
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.* ]]
+          test "$(git -C source rev-parse HEAD)" = "$BASE"
+          test "$(git -C source rev-parse HEAD:Tests/LoomUITests/SearchTests.swift)" = 78cf2c874b84d87339ffc0be29384637284ae36d
+          test "$(git -C source rev-parse HEAD:Tests/LoomUITests/NativeSnapshotTests.swift)" = 9515f3ea20478465121bfc37766b08dc0fbd2cbe
+          df -h "$GITHUB_WORKSPACE"
+          pgrep -x WindowServer || true
+      - name: Run stock AppKit XCTest cases without a portable fallback
+        run: python3 harness/verify_native.py source
