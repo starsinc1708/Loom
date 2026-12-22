@@ -1,0 +1,81 @@
+name: Validate native ThemeReader arena (fork only)
+on:
+  push:
+    branches: [validation/theme-reader-mac-arena-1282]
+permissions:
+  contents: read
+concurrency:
+  group: mac-theme-reader-arena-1282
+  cancel-in-progress: false
+jobs:
+  macos:
+    if: github.repository == 'starsinc1708/Loom' && github.event.repository.private == false && github.ref == 'refs/heads/validation/theme-reader-mac-arena-1282'
+    runs-on: macos-26
+    timeout-minutes: 190
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      BASE: 4b64cb585eab73d61596cb03e6b97a18821df3f9
+      HEAD: 33f9da0aa24248da943d014e0f8db3472d52d17d
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ github.sha }}', path: validation, persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: TelegramMessenger/Loom, ref: '${{ env.BASE }}', path: base, persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.HEAD }}', fetch-depth: 2, path: head, persist-credentials: false}
+      - name: Gate exact source, Xcode, disk, AppKit WindowServer and real Loom process counters before any heavy job
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git -C base rev-parse HEAD)" = "$BASE"
+          test "$(git -C head rev-parse HEAD)" = "$HEAD"
+          test "$(git -C head rev-parse 'HEAD^{tree}')" = c998d9850941221d0db665aa2753560d19f13d3f
+          test "$(git -C head rev-parse HEAD^)" = "$BASE"
+          cmp base/tools/arena/arena head/tools/arena/arena
+          cmp base/tools/arena/benches.json head/tools/arena/benches.json
+          for file in Counters.swift DarwinCounters.swift; do cmp "base/Sources/LoomBenchSupport/$file" "head/Sources/LoomBenchSupport/$file"; done
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          test "$(df -Pk "$GITHUB_WORKSPACE" | awk 'END{ print $4 }')" -ge 8388608
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild"
+          xcodebuild -version | tee "$RUNNER_TEMP/toolchain.txt"
+          grep -Fxq 'Xcode 26.2' "$RUNNER_TEMP/toolchain.txt"
+          grep -Fxq 'Build version 17C52' "$RUNNER_TEMP/toolchain.txt"
+          test "$(xcrun --sdk macosx --show-sdk-version)" = '26.2'
+          dirname "$(xcrun --find swift)" >> "$GITHUB_PATH"
+          xcrun swift --version
+          xcrun swiftc -parse-as-library -O -DLOOM_BENCH -package-name Loom base/Sources/LoomBenchSupport/Counters.swift base/Sources/LoomBenchSupport/DarwinCounters.swift validation/Probe.swift -o "$RUNNER_TEMP/counter-probe"
+          "$RUNNER_TEMP/counter-probe"
+      - name: Real Release Core Animation duel on exactly one standard macOS VM
+        run: |
+          set -euo pipefail
+          unset ARENA_HOME ARENA_SANDBOX LOOM_PORTABLE LOOM_DESKTOP LOOM_GPUI_BUNDLE
+          mkdir -p result/ca
+          head/tools/arena/arena duel --backend ca --base "$PWD/base" --head "$PWD/head" --runs 3 --quiet --wait 10 --keep "$PWD/result/ca" --json "$PWD/result/ca/duel.json" theme-switch window-resize
+          python3 validation/gate.py result/ca ca "$BASE" "$HEAD" base/tools/arena/benches.json
+      - name: Same machine, second real backend for shared code (do not count CA as GPUI)
+        run: |
+          set -euo pipefail
+          unset ARENA_HOME ARENA_SANDBOX LOOM_PORTABLE LOOM_DESKTOP LOOM_GPUI_BUNDLE
+          "$RUNNER_TEMP/counter-probe" --require-metal
+          df -h "$GITHUB_WORKSPACE"; test "$(df -Pk "$GITHUB_WORKSPACE" | awk 'END{ print $4 }')" -ge 4194304
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          df -h "$GITHUB_WORKSPACE"; test "$(df -Pk "$GITHUB_WORKSPACE" | awk 'END{ print $4 }')" -ge 4194304
+          for path in Devkit/gpui Devkit/media; do test "$(git -C base rev-parse "HEAD:$path")" = "$(git -C head rev-parse "HEAD:$path")"; done
+          bash base/Devkit/gpui/build.sh
+          export LOOM_GPUI_BUNDLE="$PWD/base/Devkit/gpui/target/LoomGPUI.bundle"
+          test -x "$LOOM_GPUI_BUNDLE/Contents/MacOS/LoomGPUI"
+          mkdir -p result/gpui
+          head/tools/arena/arena duel --backend gpui --base "$PWD/base" --head "$PWD/head" --runs 3 --quiet --wait 10 --keep "$PWD/result/gpui" --json "$PWD/result/gpui/duel.json" theme-switch window-resize
+          python3 validation/gate.py result/gpui gpui "$BASE" "$HEAD" base/tools/arena/benches.json
+      - if: always() && hashFiles('result/**/duel.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-theme-arena-evidence
+          retention-days: 1
+          path: |
+            result/**/duel.json
+            result/**/base.json
+            result/**/head.json
+            result/**/snapshot-hashes.json
+            result/**/base/*-240-*.png
+            result/**/head/*-240-*.png
