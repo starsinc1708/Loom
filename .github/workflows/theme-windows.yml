@@ -1,0 +1,25 @@
+name: One-time packaged Windows theme probe
+on:
+  push:
+    branches: ['qa/theme-package-33f9da0a']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  theme:
+    if: github.repository == 'starsinc1708/Loom' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/qa/theme-package-33f9da0a'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the fork package job and retrieve exactly its zip
+        shell: pwsh
+        env:
+          GH_READ: ${{ github.token }}
+        run: python -I gate.py fetch
+      - name: Run existing packaged probe on this Windows runner at 1x and 2x
+        shell: pwsh
+        run: python -I gate.py run
