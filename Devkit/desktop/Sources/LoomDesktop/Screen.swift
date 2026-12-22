@@ -16,6 +16,15 @@ final class Screen: LoomRuntimeDelegate {
     let type: Typesetter
     private let images: Images
     private let painter: Painter
+    let themeObservers = DesktopThemeObservers()
+    private var cachedThemeKey: Int?
+    var sourceThemeKey: Int {
+        if let cachedThemeKey { return cachedThemeKey }
+        let key = type.palette.sourceKey
+        cachedThemeKey = key
+        return key
+    }
+    private(set) var sourceScale: Double = 1
     private var background: Ink
     private var updates: [String: Value]
     private var size: CGSize
@@ -121,8 +130,11 @@ final class Screen: LoomRuntimeDelegate {
 
     func repaint(dark: Bool) {
         guard let palette = try? Palette(file: nil, name: dark ? "Night" : "Day") else { return }
+        let previous = themeObservers.isEmpty ? nil : sourceThemeKey
         type.palette = palette
         background = palette.ink(.token("background"), "background")
+        cachedThemeKey = nil
+        if let previous, previous != sourceThemeKey { themeObservers.notify() }
     }
 
     private func open() -> LoomLayoutSession {
@@ -148,6 +160,10 @@ final class Screen: LoomRuntimeDelegate {
     func frame(_ size: CGSize, scale: Double, time: Double, on canvas: Canvas = Canvas()) {
         if size != self.size || !shown { resized?(size) }
         self.size = size
+        if sourceScale != scale {
+            sourceScale = scale
+            themeObservers.notify()
+        }
         shown = true
         nested = [:]
         painter.embed = embedded.map { find in { [weak self] name, canvas, rect, radii in

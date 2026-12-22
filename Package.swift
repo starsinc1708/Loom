@@ -119,6 +119,9 @@ if portableOnly {
     package.targets = package.targets.filter { portableTargets.contains($0.name) }
     package.targets.append(.testTarget(name: "LoomTests", dependencies: ["LoomCoreAnimation", "LoomCore", "LoomCompiler", "LoomGeometry", "LoomGame", "LoomModelPayload", "LoomPortableSIMD", "LoomSIMD"]))
     package.products = package.products.filter { portableTargets.contains($0.name) }
+    package.targets.append(.target(name: "LoomUI", dependencies: ["LoomCore"], path: "Sources/LoomUI/Portable"))
+    package.products.append(.library(name: "LoomUI", targets: ["LoomUI"]))
+    package.targets.append(.testTarget(name: "LoomUIPortableTests", dependencies: ["LoomUI", "LoomCore"], path: "Tests/LoomUITests/Portable"))
     #if os(Linux)
     package.targets.first { $0.name == "LoomAssetCore" }?.dependencies.append("LoomZlib")
     package.targets.first { $0.name == "LoomTiledImport" }?.dependencies.append("LoomZlib")
