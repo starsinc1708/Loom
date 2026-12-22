@@ -1,0 +1,51 @@
+name: One-time native media test product
+on:
+  push:
+    branches: ['qa/media-test-product-e07aad4d']
+permissions:
+  contents: read
+jobs:
+  media:
+    if: github.repository == 'starsinc1708/Loom' && github.event.repository.private == false && github.event_name == 'push' && github.ref == 'refs/heads/qa/media-test-product-e07aad4d'
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: e07aad4dcad4708dee90c9681fedec19951084e3
+          path: source
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin native Xcode and both unchanged trees
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version | tee "$RUNNER_TEMP/toolchain.txt"
+          grep -Fxq 'Xcode 26.2' "$RUNNER_TEMP/toolchain.txt"
+          grep -Fxq 'Build version 17C52' "$RUNNER_TEMP/toolchain.txt"
+          xcrun swift --version | tee "$RUNNER_TEMP/swift.txt"
+          grep -Fq 'Apple Swift version 6.2.3 ' "$RUNNER_TEMP/swift.txt"
+          test "$(xcrun --sdk macosx --show-sdk-version)" = '26.2'
+          test "$(git -C source rev-parse HEAD)" = e07aad4dcad4708dee90c9681fedec19951084e3
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = f267dea3149f18b94b9b12f6e4e2de14ca70158a
+          test "$(git -C source rev-parse HEAD^)" = 4b64cb585eab73d61596cb03e6b97a18821df3f9
+          git -C source worktree add --detach ../control 4b64cb585eab73d61596cb03e6b97a18821df3f9
+          test "$(git -C control rev-parse 'HEAD^{tree}')" = 3493ada09f653d38f83e16b9ea96d1cbe4f1a6ce
+      - name: Prove this toolchain runs a single test product with a real build-tool plugin
+        id: smoke
+        timeout-minutes: 5
+        run: python3 -I harness/gate.py smoke harness/probe
+      - name: Run stock LoomUITests media methods on the base, 8
+        id: baseline
+        run: python3 -I harness/gate.py baseline control
+      - name: Run stock LoomUITests media methods on the candidate, 10
+        if: always() && !cancelled() && steps.smoke.outcome == 'success'
+        run: python3 -I harness/gate.py candidate source
