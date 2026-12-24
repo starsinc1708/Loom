@@ -1,0 +1,119 @@
+name: Validate SettledMemory 3180
+on:
+  push:
+    branches: [validation/settled-memory-3180]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BASE: 65b3ccf223607d2415ba98aed67ac04d33873c33
+      CANDIDATE: 62796f173275d29c931711372c96e87e51e6e256
+      CARGO_PROFILE_RELEASE_LTO: thin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg imagemagick libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config x11-apps xdotool xvfb
+          ffmpeg -hide_banner -decoders | grep libvpx-vp9
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Verify source snapshots and build real host
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          rustc --version
+          git cat-file -e "$BASE^{commit}"
+          git cat-file -e "$CANDIDATE^{commit}"
+          test "$(git rev-parse "$BASE^{commit}")" = "$BASE"
+          test "$(git rev-parse "$CANDIDATE^{commit}")" = "$CANDIDATE"
+          git merge-base --is-ancestor "$BASE" "$CANDIDATE"
+          git diff --stat "$BASE" "$CANDIDATE"
+          test "$(git diff --name-only "$BASE" "$CANDIDATE")" = Devkit/desktop/Tests/LoomDesktopTests/SettledMemoryTests.swift
+          test "$(git rev-parse "$CANDIDATE:Devkit/desktop/Tests/LoomDesktopTests/SettledMemoryTests.swift")" = af7bc354a28b3e45c7be24c276de7d5e215e1f05
+          git checkout --detach "$BASE"
+          cd Devkit/gpui
+          features=capture
+          if pkg-config --atleast-version=1.0 libpipewire-0.3; then features+=,pipewire-camera; fi
+          library=$(cargo rustc --release --locked --lib --crate-type cdylib --features "$features" --message-format=json-render-diagnostics -- -C link-arg=-Wl,-soname,libloom_gpui.so | python3 ../desktop/package-library.py libloom_gpui.so)
+          test -f "$library/libloom_gpui.so"
+          echo "LOOM_HOST_LIBRARY=$library" >> "$GITHUB_ENV"
+      - name: Base, candidate, repeat
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/settled-memory"
+          export LOGS="$RUNNER_TEMP/settled-memory"
+          run() {
+            local name=$1; shift
+            set +e
+            xvfb-run -a swift test --no-parallel "$@" 2>&1 | tee "$LOGS/$name.log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            printf '%s\n' "$rc" > "$LOGS/$name.rc"
+          }
+          test "$(git rev-parse HEAD)" = "$BASE"
+          cd Devkit/desktop
+          run base
+          run base-focus --skip-build --filter SettledMemoryTests
+          cd ../..
+          git checkout --detach "$CANDIDATE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          scripts/unsafe-diff.sh "$BASE" "$CANDIDATE"
+          git diff --check "$BASE" "$CANDIDATE"
+          cd Devkit/desktop
+          run candidate
+          for i in {1..5}; do run focus-$i --skip-build --filter SettledMemoryTests; done
+          binary=$(find .build -type f -name LoomDesktopPackageTests.xctest -print -quit)
+          test -n "$binary"
+          xvfb-run -a env LOOM_SETTLED_MEMORY_TEST_RESULT="$LOGS/receipt.json" "$binary" 'LoomDesktopTests.SettledMemoryTests/testASceneThatKeepsEveryPictureGrows'
+          python3 - "$LOGS/receipt.json" <<'PY'
+          import json, sys
+          result=json.load(open(sys.argv[1]))
+          print('Independent child receipt:',result)
+          assert result['count']==600 and result['memory']['grownMegabytes']>100
+          assert result['memory']['peakMegabytes']>result['memory']['grownMegabytes']
+          PY
+          python3 - <<'PY'
+          import collections, os, pathlib, re
+          root=pathlib.Path(os.environ['LOGS'])
+          target='SettledMemoryTests.testASceneThatKeepsEveryPictureGrows'
+          def parse(name):
+              log=(root/(name+'.log')).read_text(errors='replace')
+              rc=int((root/(name+'.rc')).read_text())
+              status=re.findall(r"^Test Case '([^']+)' (passed|failed|skipped) ", log, re.M)
+              starts=re.findall(r"^Test Case '([^']+)' started", log, re.M)
+              assert status and collections.Counter(starts)==collections.Counter(t for t,s in status), (name,'incomplete run',len(starts),len(status),rc)
+              target_results=[s for t,s in status if t.endswith(target)]
+              assert len(target_results)==1, (name,'wrong test count',target_results)
+              failed={t for t,s in status if s=='failed'}
+              skipped={t for t,s in status if s=='skipped'}
+              print(f'{name}: rc={rc}; cases={len(status)}; target={target_results[0]}; other failures={sorted(t for t in failed if not t.endswith(target))}; skipped={sorted(skipped)}',flush=True)
+              return log,rc,target_results[0],failed,skipped,collections.Counter(t for t,s in status)
+          base,brc,btarget,bfail,bskip,bcount=parse('base')
+          cand,crc,ctarget,cfail,cskip,ccount=parse('candidate')
+          for log in (base,cand):
+              assert re.search(r"^Test Suite 'All tests' (?:passed|failed) at ",log,re.M), 'missing terminal full suite summary'
+          assert brc!=0 and btarget=='failed', 'baseline failure not reproduced (no acceptance claim)'
+          segment=re.search(r"Test Case '[^']*"+re.escape(target)+r"' started.*?Test Case '[^']*"+re.escape(target)+r"' failed",base,re.S)
+          assert segment and re.search(r'XCTAssertGreaterThan failed:.*not greater than.*100(?:\.0)?',segment[0]), 'target failed for another reason'
+          assert ctarget=='passed' and ccount==bcount and cskip<=bskip, 'target not repaired or tests disappeared/skipped'
+          assert cfail<=bfail-{t for t in bfail if t.endswith(target)}, f'new failures: {cfail-bfail}'
+          assert (crc==0)==(not cfail), f'unexplained candidate exit {crc}'
+          _,rc,state,failed,_,count=parse('base-focus')
+          assert rc==0 and state=='passed' and not failed and sum(count.values())>=4
+          for i in range(1,6):
+              _,rc,state,failed,_,count=parse(f'focus-{i}')
+              assert rc==0 and state=='passed' and not failed and sum(count.values())>=4
+          print('Acceptance: specific baseline RSS assertion reproduced; candidate full suite target and 5 focused repetitions pass; other matched baseline failures reported separately.')
+          PY
